@@ -21,6 +21,22 @@ The pending-write example contains a write whose response is missing. The read r
 
 [See the reduced FIFO counterexample](docs/screenshots/counterexample.png).
 
+## Verify a FIFO counterexample
+
+The enqueue of `"red"` finishes before the worker calls `dequeue`, yet the worker reports an empty queue. Run this example from the repository root. The `test` handles the expected exit status of `1` from `check`.
+
+~~~sh
+dir=$(mktemp -d)
+go build -o "$dir/ordergauge" ./cmd/ordergauge
+trace=examples/queue-stale-empty.json
+"$dir/ordergauge" check "$trace" > "$dir/result.json" || test "$?" -eq 1
+"$dir/ordergauge" verify-counterexample "$trace" "$dir/result.json"
+~~~
+
+On success, the verifier prints `Counterexample verified.` and exits with status `0`. It compares each reduced operation with the original by ID and every recorded field, then checks both histories with reduction disabled. Both must prove a violation. Deleting an enqueue can make a previously legal dequeue impossible, so checking the subset alone would be insufficient.
+
+Use `-work`, `-memory` and `-timeout` before the paths to set independent limits for each search. If either runs out of budget, the verifier prints `indeterminate` with the affected history and reason and exits with status `2`. It returns `1` for a mismatched operation or a linearizable history, `64` for invalid inputs or arguments, and `74` for output errors.
+
 ## Inputs and results
 
 Each operation has a unique ID, a client, a method and a positive call position. Completed operations include a return position and scalar output. A missing return marks a pending invocation. Positions order events across clients. The [history format](docs/history.md) defines all supported methods, values and results.
