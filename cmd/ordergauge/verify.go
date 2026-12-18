@@ -14,6 +14,17 @@ import (
 	"github.com/orivstelq/ordergauge"
 )
 
+type verificationCheck struct {
+	Verdict ordergauge.Verdict `json:"verdict"`
+	Reason  string             `json:"reason,omitempty"`
+}
+
+type counterexampleVerification struct {
+	Status   string            `json:"status"`
+	Original verificationCheck `json:"original"`
+	Reduced  verificationCheck `json:"reduced"`
+}
+
 func verifyCounterexample(ctx context.Context, history ordergauge.History, path string, limits ordergauge.Limits, stdout io.Writer) (int, error) {
 	data, err := readResult(path)
 	if err != nil {
@@ -30,6 +41,10 @@ func verifyCounterexample(ctx context.Context, history ordergauge.History, path 
 
 	reduced := history
 	reduced.Operations = result.Counterexample.Operations
+	partition := result.Counterexample.Partition
+	if partition != "" && history.Model != "map" {
+		return 64, errors.New("a counterexample partition requires the map model")
+	}
 	originals := make(map[string]ordergauge.Operation, len(history.Operations))
 	for _, op := range history.Operations {
 		originals[op.ID] = op
@@ -39,6 +54,9 @@ func verifyCounterexample(ctx context.Context, history ordergauge.History, path 
 		// Compare the entire record, including the value behind the optional return pointer.
 		if !ok || !reflect.DeepEqual(original, op) {
 			return 1, fmt.Errorf("counterexample operation %q is missing, repeated or changed", op.ID)
+		}
+		if partition != "" && op.Key != partition {
+			return 64, fmt.Errorf("counterexample operation %q has key %q outside partition %q", op.ID, op.Key, partition)
 		}
 		delete(originals, op.ID)
 	}
@@ -54,23 +72,20 @@ func verifyCounterexample(ctx context.Context, history ordergauge.History, path 
 	if err != nil {
 		return 64, err
 	}
-	if full.Verdict == ordergauge.Indeterminate {
-		return writeVerification(stdout, 2, "indeterminate: original history: "+full.Reason)
+	verification := counterexampleVerification{
+		Original: verificationCheck{Verdict: full.Verdict, Reason: full.Reason},
+		Reduced:  verificationCheck{Verdict: subset.Verdict, Reason: subset.Reason},
 	}
-	if subset.Verdict == ordergauge.Indeterminate {
-		return writeVerification(stdout, 2, "indeterminate: reduced history: "+subset.Reason)
+	var status int
+	switch {
+	case full.Verdict == ordergauge.Indeterminate || subset.Verdict == ordergauge.Indeterminate:
+		verification.Status, status = "indeterminate", 2
+	case full.Verdict == ordergauge.Nonlinearizable && subset.Verdict == ordergauge.Nonlinearizable:
+		verification.Status, status = "verified", 0
+	default:
+		verification.Status, status = "unconfirmed", 1
 	}
-	if full.Verdict != ordergauge.Nonlinearizable {
-		return 1, errors.New("original history is linearizable")
-	}
-	if subset.Verdict != ordergauge.Nonlinearizable {
-		return 1, errors.New("reduced history is linearizable")
-	}
-	return writeVerification(stdout, 0, "Counterexample verified.")
-}
-
-func writeVerification(stdout io.Writer, status int, message string) (int, error) {
-	if _, err := fmt.Fprintln(stdout, message); err != nil {
+	if err := json.NewEncoder(stdout).Encode(verification); err != nil {
 		return 74, err
 	}
 	return status, nil

@@ -33,9 +33,9 @@ trace=examples/queue-stale-empty.json
 "$dir/ordergauge" verify-counterexample "$trace" "$dir/result.json"
 ~~~
 
-On success, the verifier prints `Counterexample verified.` and exits with status `0`. It compares each reduced operation with the original by ID and every recorded field, then checks both histories with reduction disabled. Both must prove a violation. Deleting an enqueue can make a previously legal dequeue impossible, so checking the subset alone would be insufficient.
+On success, the verifier returns JSON with `"status":"verified"` and exits with status `0`. It compares each reduced operation with the original by ID and every recorded field, then checks both histories with reduction disabled. Both must prove a violation. Deleting an enqueue can make a previously legal dequeue impossible, so checking the subset alone would be insufficient.
 
-Use `-work`, `-memory` and `-timeout` before the paths to set independent limits for each search. If either runs out of budget, the verifier prints `indeterminate` with the affected history and reason and exits with status `2`. It returns `1` for a mismatched operation or a linearizable history, `64` for invalid inputs or arguments, and `74` for output errors.
+Use `-work`, `-memory` and `-timeout` before the paths to set independent limits for each search. The JSON includes both verdicts and any stop reasons. If either search runs out of budget, the result is `indeterminate` with exit status `2`. If both finish and either history is linearizable, the result is `unconfirmed` with exit status `1`. A mismatched operation exits with status `1` and a diagnostic. Invalid inputs or arguments exit with status `64`, and output errors exit with status `74`.
 
 ## Inputs and results
 
