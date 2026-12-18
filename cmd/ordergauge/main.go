@@ -27,13 +27,14 @@ func main() {
 
 func help(output io.Writer) {
 	fmt.Fprintln(output, "Usage: ordergauge check [flags] HISTORY | report [flags] HISTORY | replay HISTORY RESULT")
+	fmt.Fprintln(output, "       ordergauge verify-counterexample [flags] HISTORY RESULT")
 	fmt.Fprintln(output, "Use - for a history on stdin. Reports are written to stdout.")
 }
 
 func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	if len(args) == 0 {
 		help(stderr)
-		return 64, errors.New("choose check, report or replay")
+		return 64, errors.New("choose check, report, replay or verify-counterexample")
 	}
 	switch args[0] {
 	case "help", "-h", "--help":
@@ -51,7 +52,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			return 64, err
 		}
 		return replay(history, args[2], stdout)
-	case "check", "report":
+	case "check", "report", "verify-counterexample":
 	default:
 		return 64, fmt.Errorf("unknown command %q", args[0])
 	}
@@ -60,20 +61,29 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	flags.SetOutput(stderr)
 	flags.Uint64Var(&limits.Work, "work", limits.Work, "maximum modeled work units")
 	flags.Uint64Var(&limits.MemoryBytes, "memory", limits.MemoryBytes, "estimated search memory limit in bytes")
-	flags.DurationVar(&limits.Timeout, "timeout", limits.Timeout, "deadline for search and reduction")
-	flags.IntVar(&limits.MinimizeAttempts, "minimize", limits.MinimizeAttempts, "maximum reduction checks (-1 disables)")
+	flags.DurationVar(&limits.Timeout, "timeout", limits.Timeout, "time limit per check, including any reduction")
+	verify := args[0] == "verify-counterexample"
+	if !verify {
+		flags.IntVar(&limits.MinimizeAttempts, "minimize", limits.MinimizeAttempts, "maximum reduction checks (-1 disables)")
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0, nil
 		}
 		return 64, err
 	}
-	if flags.NArg() != 1 {
+	if verify && flags.NArg() != 2 {
+		return 64, errors.New("verify-counterexample requires HISTORY and RESULT")
+	}
+	if !verify && flags.NArg() != 1 {
 		return 64, errors.New("expected one history path")
 	}
 	history, err := load(flags.Arg(0), stdin)
 	if err != nil {
 		return 64, err
+	}
+	if verify {
+		return verifyCounterexample(ctx, history, flags.Arg(1), limits, stdout)
 	}
 	result, err := ordergauge.Check(ctx, history, nil, limits)
 	if err != nil {
@@ -112,19 +122,24 @@ func load(path string, stdin io.Reader) (ordergauge.History, error) {
 	return ordergauge.Decode(file)
 }
 
-func replay(history ordergauge.History, path string, stdout io.Writer) (int, error) {
+func readResult(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return 64, err
+		return nil, err
 	}
 	defer file.Close()
-	const maxReplayBytes = 8 << 20
-	data, err := io.ReadAll(io.LimitReader(file, maxReplayBytes+1))
+	const maxResultBytes = 8 << 20
+	data, err := io.ReadAll(io.LimitReader(file, maxResultBytes+1))
+	if len(data) > maxResultBytes {
+		return nil, errors.New("result exceeds eight MiB")
+	}
+	return data, err
+}
+
+func replay(history ordergauge.History, path string, stdout io.Writer) (int, error) {
+	data, err := readResult(path)
 	if err != nil {
 		return 64, err
-	}
-	if len(data) > maxReplayBytes {
-		return 64, errors.New("result exceeds eight MiB")
 	}
 	var result ordergauge.Result
 	if err := json.Unmarshal(data, &result); err != nil {
